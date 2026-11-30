@@ -906,6 +906,14 @@ public class FeedTemplateMapper implements IResourceMapper {
 		public String max;
 
 		/**
+		 * 範囲指定フラグ
+		 * {} の中に "~" があれば true。
+		 * true のとき {N~} は「N以上」、{~N} は「N以下」、{M~N} は「M以上N以下」。
+		 * false のとき {N} は従来どおり「N以下」。
+		 */
+		public boolean isRange;
+
+		/**
 		 * 名前
 		 */
 		public String name;
@@ -1673,33 +1681,20 @@ public class FeedTemplateMapper implements IResourceMapper {
 
 	private String getMinmax(Meta meta) {
 		String line = "";
-		if (meta.min != null && !meta.min.isEmpty()) {
-			long max;
-			long min = Long.parseLong(meta.min);
-			if (meta.max != null && !meta.max.isEmpty()) {
-				// min~maxチェック
-				max = Long.parseLong(meta.max);
-				if (meta.isNumeric()) {
-					line += "if (" + meta.self + "!=null&&" + meta.self + ".longValue()<" + min + ") throw new java.text.ParseException(\"Minimum number of '" + meta.self + "' not met.\",0);";
-					line += "if (" + meta.self + "!=null&&" + max +"<" + meta.self + ".longValue()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
-				} else if (meta.isArray||meta.hasChild()) {
-					line += "if (" + meta.self + "!=null&&" + meta.self + ".size()<" + min + ") throw new java.text.ParseException(\"Minimum number of '" + meta.self + "' not met.\",0);";
-					line += "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".size()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
-				} else if (meta.type.equals("String")) {
-					line += "if (" + meta.self + "!=null&&" + meta.self + ".length()<" + min + ") throw new java.text.ParseException(\"Minimum length of '" + meta.self + "' not met.\",0);";
-					line += "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".length()) throw new java.text.ParseException(\"Maximum length of '" + meta.self + "' exceeded.\",0);";
-				}
-			} else {
-				// maxチェックのみ
-				max = min;
-				if (meta.isNumeric()) {
-					line += "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".longValue()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
-				} else if (meta.isArray || meta.hasChild()) {
-					line += "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".size()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
-				} else if (meta.type.equals("String")) {
-					line += "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".length()) throw new java.text.ParseException(\"Maximum length of '" + meta.self + "' exceeded.\",0);";
-				}
+		boolean hasMin = meta.min != null && !meta.min.isEmpty();
+		boolean hasMax = meta.max != null && !meta.max.isEmpty();
+
+		if (meta.isRange) {
+			// "~" あり: {M~N} = M以上N以下、{M~} = M以上、{~N} = N以下
+			if (hasMin) {
+				line += getMinCheck(meta, Long.parseLong(meta.min));
 			}
+			if (hasMax) {
+				line += getMaxCheck(meta, Long.parseLong(meta.max));
+			}
+		} else if (hasMin) {
+			// "~" なし: {N} = N以下 (従来どおり)
+			line += getMaxCheck(meta, Long.parseLong(meta.min));
 		}
 
 		if (!meta.isArray && meta.type.equals("String")) {
@@ -1707,6 +1702,36 @@ public class FeedTemplateMapper implements IResourceMapper {
 		}
 
 		return line;
+	}
+
+	/**
+	 * 最小値(数値)・最小件数(配列/子要素)・最小文字数(文字列)のチェックコード.
+	 * メッセージは従来の min~max チェックと同じ。
+	 */
+	private String getMinCheck(Meta meta, long min) {
+		if (meta.isNumeric()) {
+			return "if (" + meta.self + "!=null&&" + meta.self + ".longValue()<" + min + ") throw new java.text.ParseException(\"Minimum number of '" + meta.self + "' not met.\",0);";
+		} else if (meta.isArray || meta.hasChild()) {
+			return "if (" + meta.self + "!=null&&" + meta.self + ".size()<" + min + ") throw new java.text.ParseException(\"Minimum number of '" + meta.self + "' not met.\",0);";
+		} else if (meta.type.equals("String")) {
+			return "if (" + meta.self + "!=null&&" + meta.self + ".length()<" + min + ") throw new java.text.ParseException(\"Minimum length of '" + meta.self + "' not met.\",0);";
+		}
+		return "";
+	}
+
+	/**
+	 * 最大値(数値)・最大件数(配列/子要素)・最大文字数(文字列)のチェックコード.
+	 * メッセージは従来の max チェックと同じ。
+	 */
+	private String getMaxCheck(Meta meta, long max) {
+		if (meta.isNumeric()) {
+			return "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".longValue()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
+		} else if (meta.isArray || meta.hasChild()) {
+			return "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".size()) throw new java.text.ParseException(\"Maximum number of '" + meta.self + "' exceeded.\",0);";
+		} else if (meta.type.equals("String")) {
+			return "if (" + meta.self + "!=null&&" + max + "<" + meta.self + ".length()) throw new java.text.ParseException(\"Maximum length of '" + meta.self + "' exceeded.\",0);";
+		}
+		return "";
 	}
 
 	private static String parseLine0(String line) {
@@ -1871,6 +1896,9 @@ public class FeedTemplateMapper implements IResourceMapper {
 				}
 				meta.min = matcherf.group(7);
 				meta.max = matcherf.group(8);
+				// {M~N} の "~" の有無。group(5) は {…} または […] 全体
+				String sizePart = matcherf.group(5);
+				meta.isRange = sizePart != null && sizePart.startsWith("{") && sizePart.indexOf('~') >= 0;
 				if (fldname.equals("")) {
 					meta.name = meta.self;
 				} else {
