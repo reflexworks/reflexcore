@@ -149,6 +149,13 @@ public class FeedTemplateMapper implements IResourceMapper {
 	private static final int CONTRIBUTOR = 3;
 	private static final int ENTRYLINK = 4;
 
+	/** 複合インデックスの項目区切り文字 */
+	public static final String COMPOSITE_INDEX_DELIMITER = "+";
+	/** 複合インデックスの項目区切り文字 (正規表現) */
+	public static final String COMPOSITE_INDEX_DELIMITER_REGEX = "\\+";
+	/** 複合インデックスに指定できる最大項目数 */
+	public static final int COMPOSITE_INDEX_MAX = 3;
+
 	// Arrayの要素クラス
 	public static final String ELEMENTCLASS = "jp.reflexworks.atom.entry.Element";
 	private static final String ELEMENTSIG = "Ljava/util/List<Ljp/reflexworks/atom/entry/Element;>;";
@@ -719,10 +726,88 @@ public class FeedTemplateMapper implements IResourceMapper {
 						metalist.add(meta);
 					}
 				}
+				// 複合インデックス指定 (項目1+項目2[+項目3])
+				if (k3.length > 1 && k5.length <= 1 && key.indexOf(COMPOSITE_INDEX_DELIMITER) > 0) {
+					addCompositeIndexMeta(key, index, k[0], k.length > 1);
+					isExist = true;
+				}
 
 			}
 			if (!isExist) throw new ParseException("Not found property '" + k[0] + "' in the schema template.",0);
 		}
+	}
+
+	/**
+	 * 複合インデックスの仮想項目を追加する.
+	 * <p>
+	 * 「項目1+項目2[+項目3]:URLパターン」の形式で指定する。
+	 * 各項目はテンプレートに存在し、配列・Map・暗号化項目でないこと。
+	 * 仮想項目は level=-1、型は String とする (値は各項目のインデックス用文字列を連結したもの)。
+	 * </p>
+	 * @param key 複合インデックスの項目名 (項目1+項目2[+項目3])
+	 * @param index URLパターン
+	 * @param propacl エラーメッセージ用の指定文字列
+	 * @param hasAcl 項目ACLが指定されている場合true
+	 */
+	private void addCompositeIndexMeta(String key, String index, String propacl,
+			boolean hasAcl)
+	throws ParseException {
+		if (hasAcl) {
+			throw new ParseException("Can't specify ACL for the composite index.'" + propacl + "'",0);
+		}
+		String[] keyParts = key.split(COMPOSITE_INDEX_DELIMITER_REGEX, -1);
+		if (keyParts.length < 2 || keyParts.length > COMPOSITE_INDEX_MAX) {
+			throw new ParseException("The composite index can be specified from 2 to " +
+					COMPOSITE_INDEX_MAX + " items.'" + propacl + "'",0);
+		}
+		Set<String> partSet = new HashSet<>();
+		for (String keyPart : keyParts) {
+			if (keyPart.isEmpty() || !partSet.add(keyPart)) {
+				throw new ParseException("Illegal format.'" + propacl + "'",0);
+			}
+			Meta partMeta = null;
+			for (Meta meta : metalist) {
+				if (meta.name.equals(keyPart)) {
+					partMeta = meta;
+					break;
+				}
+			}
+			if (partMeta == null) {
+				throw new ParseException("Not found property '" + keyPart + "' in the schema template.",0);
+			}
+			if (partMeta.isArray || partMeta.isMap || partMeta.hasChild() ||
+					isUnderArray(keyPart)) {
+				throw new ParseException("Can't specify composite index to '" + keyPart + "'.",0);
+			}
+			if (partMeta.privatekey != null) {
+				throw new ParseException("Can't specify index for the encription property.'" + propacl + "'",0);
+			}
+		}
+		Meta meta = new Meta();
+		meta.name = key;
+		meta.level = -1;
+		meta.index = index;
+		meta.type = "String";
+		metalist.add(meta);
+	}
+
+	/**
+	 * 指定された項目が配列の配下にあるかどうか.
+	 * @param name 項目名 (ドット区切り)
+	 * @return 配列の配下にある場合true
+	 */
+	private boolean isUnderArray(String name) {
+		int idx = name.indexOf(".");
+		while (idx > 0) {
+			String parentName = name.substring(0, idx);
+			for (Meta meta : metalist) {
+				if (meta.name.equals(parentName) && (meta.isArray || meta.isMap)) {
+					return true;
+				}
+			}
+			idx = name.indexOf(".", idx + 1);
+		}
+		return false;
 	}
 
 	/*
